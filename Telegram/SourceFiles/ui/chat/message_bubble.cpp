@@ -19,6 +19,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QPainterPath>
 #include <QtGui/QPainterPathStroker>
 
+#include <array>
+#include <map>
+
 namespace Ui {
 namespace {
 
@@ -380,29 +383,66 @@ QImage PrepareGlassWallpaper(QImage image, int blur, int saturation) {
 		: std::move(image);
 }
 
-void PaintGlassBubble(QPainter &p, const GlassBubble &args) {
-	const auto rect = QRectF(args.geometry).adjusted(0.5, 0.5, -0.5, -0.5);
-	if (rect.isEmpty()) {
-		return;
+namespace {
+
+constexpr auto kGlassRimDepths = std::array{ 1., .64, .30, .42 };
+
+struct GlassShapeKey {
+	int width = 0;
+	int height = 0;
+	int largeRadius = 0;
+	int smallRadius = 0;
+	int rimWidth = 0;
+	uchar rounding = 0;
+
+	auto operator<=>(const GlassShapeKey &) const = default;
+};
+
+struct GlassShape {
+	QPainterPath body;
+	std::array<QPainterPath, kGlassRimDepths.size()> rims;
+};
+
+[[nodiscard]] GlassShape &CachedGlassShape(
+		QRectF rect,
+		BubbleRounding rounding,
+		int largeRadius,
+		int smallRadius,
+		int rimWidth) {
+	const auto key = GlassShapeKey{
+		int(rect.width()),
+		int(rect.height()),
+		largeRadius,
+		smallRadius,
+		rimWidth,
+		rounding.key(),
+	};
+	static thread_local auto cache = std::map<GlassShapeKey, GlassShape>();
+	if (const auto found = cache.find(key); found != cache.end()) {
+		return found->second;
 	}
+	if (cache.size() >= 256) {
+		cache.clear();
+	}
+	auto &shape = cache[key];
 	const auto limit = std::min(rect.width(), rect.height()) / 2.;
 	const auto radius = [&](Corner corner) {
 		return std::min(limit, qreal((corner == Corner::Large)
-			? BubbleRadiusLarge()
+			? largeRadius
 			: (corner == Corner::Small || corner == Corner::Tail)
-			? BubbleRadiusSmall()
+			? smallRadius
 			: 0));
 	};
-	const auto tl = radius(args.rounding.topLeft);
-	const auto tr = radius(args.rounding.topRight);
-	const auto br = radius(args.rounding.bottomRight);
-	const auto bl = radius(args.rounding.bottomLeft);
+	const auto tl = radius(rounding.topLeft);
+	const auto tr = radius(rounding.topRight);
+	const auto br = radius(rounding.bottomRight);
+	const auto bl = radius(rounding.bottomLeft);
 	const auto l = rect.left();
 	const auto t = rect.top();
 	const auto r = rect.right();
 	const auto b = rect.bottom();
 
-	auto path = QPainterPath();
+	auto &path = shape.body;
 	path.moveTo(l + tl, t);
 	path.lineTo(r - tr, t);
 	path.quadTo(r, t, r, t + tr);
@@ -413,6 +453,40 @@ void PaintGlassBubble(QPainter &p, const GlassBubble &args) {
 	path.lineTo(l, t + tl);
 	path.quadTo(l, t, l + tl, t);
 	path.closeSubpath();
+	return shape;
+}
+
+[[nodiscard]] const QPainterPath &GlassRim(
+		GlassShape &shape,
+		size_t index,
+		qreal edgeWidth) {
+	auto &rim = shape.rims[index];
+	if (rim.isEmpty()) {
+		auto stroker = QPainterPathStroker();
+		stroker.setWidth(2. * edgeWidth * kGlassRimDepths[index]);
+		stroker.setJoinStyle(Qt::RoundJoin);
+		rim = stroker.createStroke(shape.body).intersected(shape.body);
+	}
+	return rim;
+}
+
+[[nodiscard]] QColor GlassTint(const GlassBubble &args) {
+	struct Entry {
+		QColor tint;
+		QColor text;
+		int opacity = -1;
+		QColor result;
+	};
+	static thread_local auto cache = std::array<Entry, 8>();
+	static thread_local auto next = size_t(0);
+	const auto requested = std::clamp(args.opacity, 0, 100);
+	for (const auto &entry : cache) {
+		if (entry.opacity == requested
+			&& entry.tint == args.tint
+			&& entry.text == args.text) {
+			return entry.result;
+		}
+	}
 
 	auto tint = args.tint;
 	const auto lightText = (args.text.lightnessF() > 0.5);
@@ -421,7 +495,7 @@ void PaintGlassBubble(QPainter &p, const GlassBubble &args) {
 	if (CountContrast(args.text, tint) < 4.5) {
 		tint = extreme;
 	}
-	for (auto opacity = std::clamp(args.opacity, 0, 100);;) {
+	for (auto opacity = requested;;) {
 		const auto mix = [&](int channel) {
 			return (channel * opacity + worst * (100 - opacity)) / 100;
 		};
@@ -433,20 +507,42 @@ void PaintGlassBubble(QPainter &p, const GlassBubble &args) {
 		}
 		opacity = std::min(100, opacity + 8);
 	}
+	cache[next] = { args.tint, args.text, requested, tint };
+	next = (next + 1) % cache.size();
+	return tint;
+}
+
+} // namespace
+
+void PaintGlassBubble(QPainter &p, const GlassBubble &args) {
+	const auto origin = args.geometry.topLeft();
+	const auto rect = QRectF(QPointF(), QSizeF(args.geometry.size()))
+		.adjusted(0.5, 0.5, -0.5, -0.5);
+	const auto highlight = std::clamp(args.highlight, 0, 100) / 100.;
+	if (rect.isEmpty() || (args.rimOnly && !highlight && !args.outline)) {
+		return;
+	}
+	const auto rimWidth = style::ConvertScale(8);
+	const auto edgeWidth = std::min<qreal>(
+		rimWidth,
+		std::min(rect.width(), rect.height()) / 4.);
+	auto &shape = CachedGlassShape(
+		rect,
+		args.rounding,
+		BubbleRadiusLarge(),
+		BubbleRadiusSmall(),
+		rimWidth);
+	const auto &path = shape.body;
 
 	p.save();
+	p.translate(origin);
 	auto hq = PainterHighQualityEnabler(p);
-	const auto rimPath = [&](qreal depth) {
-		auto stroker = QPainterPathStroker();
-		stroker.setWidth(2. * depth);
-		stroker.setJoinStyle(Qt::RoundJoin);
-		return stroker.createStroke(path);
-	};
-	const auto edgeWidth = std::min<qreal>(style::ConvertScale(8), limit / 2.);
-	const auto highlight = std::clamp(args.highlight, 0, 100) / 100.;
 	if (!args.rimOnly && !args.wallpaper.isNull() && !args.viewport.isEmpty()) {
-		const auto viewport = QRectF(args.viewport);
-		const auto target = rect.intersected(viewport);
+		const auto viewport = QRectF(args.viewport.translated(-origin));
+		const auto visible = args.clip.isEmpty()
+			? rect
+			: rect.intersected(QRectF(args.clip.translated(-origin)));
+		const auto target = visible.intersected(viewport);
 		if (!target.isEmpty()) {
 			const auto paintSample = [&](const QImage &image, qreal inset) {
 				const auto xRatio = 1. - 2. * inset / rect.width();
@@ -468,24 +564,27 @@ void PaintGlassBubble(QPainter &p, const GlassBubble &args) {
 			p.save();
 			p.setClipPath(path, Qt::IntersectClip);
 			paintSample(args.wallpaper, 0.);
+			p.restore();
 			if (highlight > 0. && edgeWidth > 0.) {
 				const auto &sharp = (args.rimWallpaper && !args.rimWallpaper->isNull())
 					? *args.rimWallpaper
 					: args.wallpaper;
 				// Refraction increases as the surface bends toward its edge.
+				p.save();
 				p.setOpacity(p.opacity() * (.28 + .62 * highlight));
-				for (const auto depth : { 1., .64, .30 }) {
+				for (auto i = size_t(0); i != 3; ++i) {
 					p.save();
-					p.setClipPath(rimPath(edgeWidth * depth), Qt::IntersectClip);
-					paintSample(sharp, edgeWidth * (1.45 - depth) * highlight);
+					p.setClipPath(GlassRim(shape, i, edgeWidth), Qt::IntersectClip);
+					const auto inset = edgeWidth * (1.45 - kGlassRimDepths[i]);
+					paintSample(sharp, inset * highlight);
 					p.restore();
 				}
+				p.restore();
 			}
-			p.restore();
 		}
 	}
 	if (!args.rimOnly) {
-		p.fillPath(path, tint);
+		p.fillPath(path, GlassTint(args));
 	}
 
 	if (highlight > 0. && edgeWidth > 0.) {
@@ -495,10 +594,7 @@ void PaintGlassBubble(QPainter &p, const GlassBubble &args) {
 		reflection.setColorAt(.34, QColor(255, 255, 255, 8));
 		reflection.setColorAt(.68, QColor(20, 32, 52, alpha / 3));
 		reflection.setColorAt(1., QColor(255, 255, 255, alpha / 2));
-		p.save();
-		p.setClipPath(path, Qt::IntersectClip);
-		p.fillPath(rimPath(edgeWidth * .42), reflection);
-		p.restore();
+		p.fillPath(GlassRim(shape, 3, edgeWidth), reflection);
 	}
 
 	if (args.outline && !args.highlight) {
@@ -540,6 +636,7 @@ bool PaintMessageGlass(
 		.outline = context.glassOutline,
 		.rimWallpaper = &context.glassWallpaper.rim,
 		.rimOnly = rimOnly,
+		.clip = context.clip,
 	});
 	return true;
 }

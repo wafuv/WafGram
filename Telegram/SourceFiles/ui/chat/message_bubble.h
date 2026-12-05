@@ -147,6 +147,7 @@ struct GlassBubble {
 	bool outline = true;
 	const QImage *rimWallpaper = nullptr;
 	bool rimOnly = false;
+	QRect clip;
 };
 
 [[nodiscard]] QImage PrepareGlassWallpaper(QImage image, int blur, int saturation);
