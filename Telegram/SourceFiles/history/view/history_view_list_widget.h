@@ -358,7 +358,11 @@ public:
 	// Set the correct scroll position after being resized.
 	void restoreScrollPosition();
 
-	void resizeToWidth(int newWidth, int minHeight);
+	void resizeToWidth(
+		int newWidth,
+		int minHeight,
+		int topInset = 0,
+		int bottomInset = 0);
 	void shiftScrollBaseline(int delta);
 	void liftItemReveal(not_null<HistoryItem*> item, int lift);
 
@@ -1044,6 +1048,8 @@ private:
 	bool _readMetricsStale = false;
 
 	int _minHeight = 0;
+	int _topInset = 0;
+	int _bottomInset = 0;
 	int _visibleTop = 0;
 	int _visibleBottom = 0;
 	Element *_visibleTopItem = nullptr;

@@ -2938,17 +2938,23 @@ void ListWidget::updateItemsGeometry() {
 }
 
 void ListWidget::updateSize() {
-	resizeToWidth(width(), _minHeight);
+	resizeToWidth(width(), _minHeight, _topInset, _bottomInset);
 	updateVisibleTopItem();
 	_resizePending = false;
 }
 
-void ListWidget::resizeToWidth(int newWidth, int minHeight) {
+void ListWidget::resizeToWidth(
+		int newWidth,
+		int minHeight,
+		int topInset,
+		int bottomInset) {
 	if (width() != newWidth && _overlayHost) {
 		_overlayHost->hide();
 	}
 	const auto snapshot = Tgw::ListScroll::Capture(this);
 	_minHeight = minHeight;
+	_topInset = topInset;
+	_bottomInset = bottomInset;
 	RpWidget::resizeToWidth(newWidth);
 	Tgw::ListScroll::Keep(this, snapshot);
 	restoreScrollPosition();
@@ -6016,20 +6022,21 @@ AboutView *ListWidget::aboutView() const {
 
 int ListWidget::countBottomPadding() const {
 	const auto about = aboutView();
-	return (about && about->view() && !about->aboveHistory())
-		? std::max(st::historyPaddingBottom, about->height)
-		: st::historyPaddingBottom;
+	return _bottomInset
+		+ ((about && about->view() && !about->aboveHistory())
+			? std::max(st::historyPaddingBottom, about->height)
+			: st::historyPaddingBottom);
 }
 
 int ListWidget::countItemsTop() const {
 	const auto full = _itemsHeight
 		+ collapseGapsTotal()
 		+ countBottomPadding();
-	const auto result = (_minHeight > full) ? (_minHeight - full) : 0;
 	const auto about = aboutView();
-	return (about && about->view() && about->aboveHistory())
-		? std::max(result, about->height)
-		: result;
+	const auto above = (about && about->view() && about->aboveHistory())
+		? about->height
+		: 0;
+	return std::max(_minHeight - full, _topInset + above);
 }
 
 void ListWidget::setItemsTop(int top) {

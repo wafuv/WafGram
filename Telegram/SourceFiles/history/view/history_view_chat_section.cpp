@@ -60,7 +60,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/painter.h"
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
-#include "ui/effects/layer_backdrop.h"
 #include "ui/ui_utility.h"
 #include "base/timer_rpl.h"
 #include "api/api_bot.h"
@@ -4555,8 +4554,10 @@ void ChatWidget::updateControlsGeometry() {
 		_bottom->setGeometry(0, bottom - bottomHeight, width(), bottomHeight);
 		bottom -= bottomHeight;
 	}
+	int backdropBottom = 0;
 	if (isChoosingTheme()) {
 		bottom -= _chooseTheme->height();
+		backdropBottom = bottom;
 	} else {
 		const auto maxFieldHeight = computeMaxFieldHeightForKeyboard(
 			top,
@@ -4587,6 +4588,7 @@ void ChatWidget::updateControlsGeometry() {
 			_composeControls->setFieldMaxHeight(
 				st::historyComposeFieldMaxHeight);
 		}
+		backdropBottom = bottom;
 		if (!bottomHeight) {
 			bottom -= _composeControls->heightCurrent();
 		}
@@ -4597,15 +4599,28 @@ void ChatWidget::updateControlsGeometry() {
 	}
 	bottom -= tabsBottomSkip;
 
-	const auto scrollHeight = bottom - top;
-	const auto scrollSize = QSize(innerWidth, scrollHeight);
-	if (_scroll->size() != scrollSize) {
+	const auto messageViewport = QRect(
+		tabsLeftSkip,
+		top,
+		innerWidth,
+		std::max(0, bottom - top));
+	const auto scrollGeometry = QRect(
+		tabsLeftSkip,
+		subsectionTabsTop,
+		innerWidth,
+		std::max(0, backdropBottom - subsectionTabsTop));
+	if (_scroll->geometry() != scrollGeometry
+		|| _messageViewport != messageViewport) {
+		_messageViewport = messageViewport;
 		_skipScrollEvent = true;
-		_scroll->resize(scrollSize);
-		_inner->resizeToWidth(scrollSize.width(), _scroll->height());
+		_scroll->setGeometry(scrollGeometry);
+		_inner->resizeToWidth(
+			innerWidth,
+			scrollGeometry.height(),
+			top - subsectionTabsTop,
+			std::max(0, backdropBottom - bottom));
 		_skipScrollEvent = false;
 	}
-	_scroll->move(tabsLeftSkip, top);
 	if (!_scroll->isHidden()) {
 		if (wasAtBottom) {
 			_scroll->scrollToY(_scroll->scrollTopMax());
@@ -4623,9 +4638,9 @@ void ChatWidget::updateControlsGeometry() {
 		updateInnerVisibleArea();
 	}
 	_composeControls->move(0, composeTop);
-	_composeControls->setAutocompleteBoundingRect(_scroll->geometry());
+	_composeControls->setAutocompleteBoundingRect(_messageViewport);
 	if (_supportAutocomplete) {
-		_supportAutocomplete->setBoundings(_scroll->geometry());
+		_supportAutocomplete->setBoundings(_messageViewport);
 	}
 	_composeControlsTop = composeTop;
 
@@ -4646,7 +4661,7 @@ void ChatWidget::updateSubsectionTabsGeometry() {
 		return;
 	}
 	const auto subsectionTabsTop = _topBar->bottomNoMargins();
-	const auto scrollBottom = _scroll->y() + _scroll->height();
+	const auto scrollBottom = _messageViewport.y() + _messageViewport.height();
 	const auto areaHeight = scrollBottom
 		+ _subsectionTabs->bottomSkip()
 		- subsectionTabsTop;
@@ -4662,31 +4677,21 @@ QImage ChatWidget::capturePanelBackdrop(not_null<QWidget*> panel) {
 	if (!_theme || panel->size().isEmpty()) {
 		return {};
 	}
-	const auto panelRect = QRect(panel->mapTo(this, QPoint()), panel->size());
-	const auto rect = Ui::PanelBlurSampleRect(panelRect);
+	const auto rect = QRect(panel->mapTo(this, QPoint()), panel->size());
 	auto image = CaptureBackground(controller(), _theme.get(), width(), rect);
 	if (image.isNull() || !_inner || _scroll->isHidden()) {
 		return image;
 	}
 
-	// The thread viewport ends at the panels. Sample the nearest rows
-	// for panels outside that viewport, keeping the wallpaper stationary.
-	const auto viewport = _scroll->geometry();
-	const auto shift = (panelRect.bottom() < viewport.top())
-		? viewport.top() - panelRect.top()
-		: (panelRect.top() > viewport.bottom())
-		? viewport.bottom() - panelRect.bottom()
-		: 0;
-	const auto sample = rect.translated(0, shift);
 	const auto listPos = _inner->mapTo(this, QPoint());
-	const auto part = sample.intersected(viewport).intersected(
+	const auto part = rect.intersected(_scroll->geometry()).intersected(
 		QRect(listPos, _inner->size()));
 	if (!part.isEmpty()) {
 		auto p = QPainter(&image);
 		Ui::RenderWidget(
 			p,
 			_inner.data(),
-			part.topLeft() - sample.topLeft(),
+			part.topLeft() - rect.topLeft(),
 			part.translated(-listPos),
 			QWidget::DrawChildren);
 	}

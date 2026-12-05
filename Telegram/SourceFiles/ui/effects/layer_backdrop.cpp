@@ -22,8 +22,8 @@ namespace Ui {
 namespace {
 
 constexpr auto kCacheBackgroundFastTimeout = crl::time(200);
-constexpr auto kCachePanelTimeout = crl::time(50);
-constexpr auto kCachePanelResizeTimeout = crl::time(150);
+constexpr auto kCachePanelTimeout = crl::time(16);
+constexpr auto kCachePanelResizeTimeout = crl::time(180);
 constexpr auto kCacheBackgroundFullTimeout = crl::time(1000);
 constexpr auto kFadeBackgroundDuration = crl::time(200);
 
@@ -60,16 +60,18 @@ auto CapturingDepth = 0;
 			1,
 			(maxPanelRadius * *panelStrength + 75) / 150))
 		: 24;
-	return Images::DitherImage(
-		Images::BlurLargeImage(
-			std::move(image).scaled(
-				smallSize,
-				Qt::IgnoreAspectRatio,
-				Qt::SmoothTransformation),
-			radius).scaled(
-				size,
-				Qt::IgnoreAspectRatio,
-				Qt::SmoothTransformation));
+	auto blurred = Images::BlurLargeImage(
+		std::move(image).scaled(
+			smallSize,
+			Qt::IgnoreAspectRatio,
+			Qt::SmoothTransformation),
+		radius);
+	return panelStrength
+		? blurred
+		: Images::DitherImage(std::move(blurred).scaled(
+			size,
+			Qt::IgnoreAspectRatio,
+			Qt::SmoothTransformation));
 }
 
 // WHY: the stack's private BackgroundWidget also shadows the hidden view's
@@ -143,11 +145,6 @@ void RenderPart(
 }
 
 } // namespace
-
-QRect PanelBlurSampleRect(QRect panel) {
-	const auto margin = style::ConvertScale(32);
-	return panel.adjusted(0, -margin, 0, margin);
-}
 
 QImage CaptureUnderLayer(
 		not_null<LayerWidget*> layer,
@@ -282,7 +279,7 @@ void LayerBackdrop::start(QImage image) {
 bool LayerBackdrop::started() const {
 	return !_image.isNull()
 		&& (_mode == Mode::Layer
-			|| _image.size() == _owner->size() * style::DevicePixelRatio());
+			|| _panelCaptureSize == _owner->size() * style::DevicePixelRatio());
 }
 
 void LayerBackdrop::invalidate() {
@@ -306,6 +303,13 @@ void LayerBackdrop::setPanelStrength(int strength) {
 
 void LayerBackdrop::paint(QPainter &p) const {
 	const auto target = _owner->rect();
+	if (_mode == Mode::Panel) {
+		const auto smooth = p.testRenderHint(QPainter::SmoothPixmapTransform);
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.drawImage(target, _image);
+		p.setRenderHint(QPainter::SmoothPixmapTransform, smooth);
+		return;
+	}
 	const auto faded = _fade.value(1.);
 	if (faded < 1.) {
 		const auto opacity = p.opacity();
@@ -349,7 +353,10 @@ void LayerBackdrop::checkStale() {
 	}
 	const auto ratio = style::DevicePixelRatio();
 	const auto &ready = _next.isNull() ? _image : _next;
-	if (ready.size() == _owner->size() * ratio
+	const auto capturedSize = (_mode == Mode::Panel)
+		? _panelCaptureSize
+		: ready.size();
+	if (capturedSize == _owner->size() * ratio
 		&& _night == IsNightMode()
 		&& _readyGeneration == _generation) {
 		_timer.cancel();
@@ -395,21 +402,14 @@ void LayerBackdrop::cache() {
 		_caching = false;
 		return;
 	}
-	const auto ratio = image.devicePixelRatio();
-	const auto panelSize = _owner->size() * ratio;
-	const auto padded = strength
-		&& image.size() == PanelBlurSampleRect(_owner->rect()).size() * ratio;
+	const auto capturedSize = image.size();
 	crl::async([=, image = std::move(image)]() mutable {
 		auto result = ProcessBackground(std::move(image), alpha, scale, strength);
-		if (padded) {
-			result = result.copy(QRect(
-				QPoint(0, (result.height() - panelSize.height()) / 2),
-				panelSize));
-		}
 		crl::on_main([=, result = std::move(result)]() mutable {
 			if (const auto strong = weak.get()) {
 				strong->ready(
 					std::move(result),
+					capturedSize,
 					night,
 					generation,
 					strength.value_or(0));
@@ -420,6 +420,7 @@ void LayerBackdrop::cache() {
 
 void LayerBackdrop::ready(
 		QImage image,
+		QSize capturedSize,
 		bool night,
 		int generation,
 		int strength) {
@@ -429,8 +430,10 @@ void LayerBackdrop::ready(
 	if (_mode == Mode::Panel) {
 		if (_panelStrength
 			&& strength == _panelStrength
-			&& image.size() == required
+			&& capturedSize == required
+			&& !image.isNull()
 			&& night == IsNightMode()) {
+			_panelCaptureSize = capturedSize;
 			_image = std::move(image);
 			_night = night;
 			_readyGeneration = generation;

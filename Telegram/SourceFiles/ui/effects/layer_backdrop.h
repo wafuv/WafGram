@@ -13,8 +13,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Ui {
 
-[[nodiscard]] QRect PanelBlurSampleRect(QRect panel);
-
 class LayerWidget;
 class RpWidget;
 
@@ -54,7 +52,12 @@ private:
 	void checkStale();
 	void checkCache();
 	void cache();
-	void ready(QImage image, bool night, int generation, int strength);
+	void ready(
+		QImage image,
+		QSize capturedSize,
+		bool night,
+		int generation,
+		int strength);
 	void startFade();
 
 	const not_null<RpWidget*> _owner;
@@ -64,6 +67,7 @@ private:
 	QImage _back;
 	QImage _image;
 	QImage _next;
+	QSize _panelCaptureSize;
 	Animations::Simple _fade;
 	base::Timer _timer;
 	rpl::event_stream<> _changes;

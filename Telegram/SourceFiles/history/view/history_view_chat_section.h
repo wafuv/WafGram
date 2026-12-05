@@ -626,6 +626,7 @@ private:
 	int _lastScrollTop = 0;
 	int _scrollTopDelta = 0;
 	int _composeControlsTop = 0;
+	QRect _messageViewport;
 	crl::time _lastUserScrolled = 0;
 
 	bool _choosingAttach = false;

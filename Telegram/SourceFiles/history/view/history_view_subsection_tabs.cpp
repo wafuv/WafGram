@@ -709,7 +709,7 @@ void SubsectionTabs::setBoundingRect(QRect boundingRect) {
 			boundingRect.x(),
 			_horizontal->y() + _horizontal->height() - st::lineWidth,
 			boundingRect.width(),
-			st::lineWidth);
+			_backdropFactory ? 0 : st::lineWidth);
 	} else if (_vertical) {
 		_vertical->setGeometry(
 			boundingRect.x(),
@@ -745,7 +745,9 @@ int SubsectionTabs::leftSkip() const {
 }
 
 int SubsectionTabs::topSkip() const {
-	return _horizontal ? (_horizontal->height() - st::lineWidth) : 0;
+	return _horizontal
+		? (_horizontal->height() - (_backdropFactory ? 0 : st::lineWidth))
+		: 0;
 }
 
 int SubsectionTabs::bottomSkip() const {
